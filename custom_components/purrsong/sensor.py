@@ -958,10 +958,18 @@ class LastUsed(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes for the last litter box visit."""
-
+        dur_s = round(self.device_data.last_used_duration)
+        history_map = getattr(self.coordinator.client, "usage_history", {})
+        recent_visits = (
+            history_map.get(str(self.device_data.device_id))
+            or history_map.get(str(self.device_id))
+            or []
+        )
         return {
             "cat": self.device_data.last_cat_used_name,
-            "duration": f"{round(self.device_data.last_used_duration)}s",
+            "duration": f"{dur_s}s",
+            "duration_s": dur_s,
+            "recent_visits": recent_visits,
         }
     """ Representation of last date/time litter box was used by a cat """
 

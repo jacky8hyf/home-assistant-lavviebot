@@ -1,6 +1,7 @@
 """ Utilities for Purrsong Integration """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 import time
 from typing import Any
@@ -17,6 +18,27 @@ LOGIN_COOLDOWN_SECONDS = 300
 _LOGIN_COOLDOWN_UNTIL: dict[str, float] = {}
 
 
+def _parse_creation_time(ct_raw: Any) -> str | None:
+    """Convert PurrSong creationTime (epoch ms/s or ISO string) to UTC ISO-8601 string."""
+    if ct_raw is None or ct_raw == "" or str(ct_raw) == "0":
+        return None
+    try:
+        val = float(ct_raw)
+        if val <= 0:
+            return None
+        if val > 1e11:
+            val /= 1000.0
+        return datetime.fromtimestamp(int(val), tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OSError):
+        try:
+            dt = datetime.fromisoformat(str(ct_raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        except ValueError:
+            return None
+
+
 class PurrSongClient(LavviebotClient):
     """LavviebotClient subclass that fixes aiohttp SimpleCookie header compatibility and login loops."""
 
@@ -29,6 +51,7 @@ class PurrSongClient(LavviebotClient):
     ) -> None:
         super().__init__(email, password, session=session, timeout=timeout)
         self._logged_in_this_cycle: bool = False
+        self.usage_history: dict[str, list[dict[str, Any]]] = {}
 
     async def login(self) -> None:
         """Get fresh cookie and token, enforcing rate-limit cooldown and preventing recursive loops."""
@@ -92,10 +115,38 @@ class PurrSongClient(LavviebotClient):
         response = await super().async_get_litter_box_status(device_id)
         try:
             poop_record = response[1]["data"]["getIotPoopRecord"]
-            if poop_record is not None and not poop_record.get("catUsageHistory"):
-                poop_record["catUsageHistory"] = [
-                    {"nickname": "None", "duration": 0, "creationTime": "0"}
-                ]
+            if poop_record is not None:
+                raw_history = poop_record.get("catUsageHistory") or []
+                visits: list[dict[str, Any]] = []
+                for item in raw_history[:20]:
+                    if not isinstance(item, dict):
+                        continue
+                    ts = _parse_creation_time(item.get("creationTime"))
+                    if ts is None:
+                        continue
+                    try:
+                        dur_s = round(float(item.get("duration") or 0))
+                    except (TypeError, ValueError):
+                        dur_s = 0
+                    raw_nick = item.get("nickname")
+                    cat_name = (
+                        str(raw_nick).strip()
+                        if raw_nick and str(raw_nick).strip() != "None"
+                        else "Unknown"
+                    )
+                    visits.append(
+                        {
+                            "timestamp": ts,
+                            "cat": cat_name,
+                            "duration_s": dur_s,
+                            "duration": f"{dur_s}s",
+                        }
+                    )
+                self.usage_history[str(device_id)] = visits
+                if not raw_history:
+                    poop_record["catUsageHistory"] = [
+                        {"nickname": "None", "duration": 0, "creationTime": "0"}
+                    ]
         except (IndexError, KeyError, TypeError):
             pass
         return response
